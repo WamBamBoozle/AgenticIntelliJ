@@ -10,7 +10,7 @@
     {
       "name": "intellij-health",
       "description": "Health check for IntelliJ IDEA and its machine: IDE log review and memory use, with what to do about each problem found.",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": "./plugins/intellij-health",
       "category": "development"
     }
