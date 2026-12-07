@@ -137,27 +137,34 @@ hook that starts sessions in new IntelliJ terminals. Then:
 
 | Tool | Job |
 |---|---|
-| `bench open <project>` | Start a bench: open one project in IntelliJ and resume its saved sessions, or start a new one, in terminals there |
+| `bench open <project>` | Start a bench: open one project in IntelliJ and resume every session remembered for it, or start a new one, in terminals there |
 | `intellij [paths]` | Start IntelliJ, cleaning up after the last run first; hand paths to it if it's already up |
 | `bench save` / `restore` | Quit IntelliJ with every session recorded; later, reopen it and resume them all. Given a project, do it for that one bench |
-| `bench prune` | Drop saved sessions whose directory is gone |
+| `bench forget`, `prune` | Forget one session or project; forget every session whose directory is gone |
 | `sbt-bsp`, `sbt-bsp-setup` | Make IntelliJ, Claude and you share one sbt server per checkout |
 | `intellij-bsp` | Switch closed IntelliJ projects from sbt import to BSP |
 | queue hook (`shell/agentic-intellij.sh`) | Runs queued session commands when a new IntelliJ terminal opens |
 
 ## Starting a bench: `bench open`
 
-`bench open api` opens the project in IntelliJ and resumes the sessions saved
-for it, with their original flags. `api` is a directory, or a name: a saved
-session's `-n` name, or the name of a saved session's directory. With nothing
-saved, it starts a new session named after the directory:
+`bench open api` opens the project in IntelliJ and resumes every session
+`bench` remembers for it, each with its own flags. `api` is a directory, or a
+name: a remembered session's `-n` name, or the name of its directory. With
+nothing remembered, it starts a new session named after the directory:
 
 ```
 bench open ~/src/api                     # claude $BENCH_CLAUDE_ARGS -n api
 bench open ~/src/api -- --add-dir ../lib # claude --add-dir ../lib -n api
 ```
 
-Once a `bench save` has recorded that session, its flags come back with it.
+**What `bench` remembers.** Every time `bench` sees a session, running or in a
+save, it records the session's directory, `-n` name, ID and flags in
+`~/.cache/bench/known.json`. A later sighting of the same name in the same
+directory replaces it, and a renamed session drops its old name; otherwise
+only `bench forget <name or project>` and `bench prune` remove one. So a
+project you open twice a year comes back with its own `--add-dir` list and
+resumes its last conversation, whether or not it was open at the last
+`bench save`. `bench show` lists what it remembers.
 
 It never types into a terminal. Instead it **queues** the command in
 `~/.cache/bench/pending/<sha1 of the directory's real path>`, and the hook
@@ -209,17 +216,18 @@ The cleanup removes what earlier runs leave behind:
 ```
 bench save       # before a reboot or IDE update
 bench restore    # after
-bench show       # what's running now, and what was saved
-bench prune      # drop saved sessions whose directory is gone
+bench show       # what's running now, what was saved, what is remembered
+bench prune      # forget sessions whose directory is gone
 ```
 
+`bench restore` brings back exactly what was open at the last `bench save`.
 Given a project, a directory or a name as for `bench open`, `save` and
 `restore` act on that one bench and leave IntelliJ and the other benches
 running:
 
 ```
-bench save <project>     # record the bench's sessions, close its window
-bench restore <project>  # reopen the bench and resume them
+bench save <project>     # remember the bench's sessions, close its window
+bench restore <project>  # same as bench open <project>
 ```
 
 **`save`** records every Claude session running in an IntelliJ terminal into
@@ -230,20 +238,19 @@ original flags. It then stops the sessions and quits IntelliJ.
 - It works from inside a Claude session in IntelliJ: the part that stops
   sessions and quits the IDE detaches first, so it survives.
 - Progress goes to `~/logs/bench.log`.
-- For one bench, it closes the window with **File → Close Project** and
-  keeps the record in `~/.cache/bench/projects/`, apart from the
-  whole-IDE save. If the window doesn't close (a dialog is waiting), nothing is
-  stopped.
+- For one bench, it remembers that bench's sessions and closes the window
+  with **File → Close Project**; the whole-IDE save is untouched. If the
+  window doesn't close (a dialog is waiting), nothing is stopped.
 
 **`restore`** queues each session's resume command (`claude <original flags>
 --resume <id> -n <name>`) for its directory and starts IntelliJ through
 `intellij`. Each terminal tab IntelliJ reopens picks up one queued session.
 
-- For one bench, it uses the newer of that bench's own save and its part of
-  the whole-IDE save.
+- For one bench, it resumes every session remembered there, including any
+  ended since; `bench forget <name>` drops one you're done with.
 - Sessions already running, or whose directory is gone, are skipped.
-  `bench show` marks the gone ones, and `bench prune` drops them, deleting a
-  bench's own save when none of its sessions is left.
+  `bench show` marks the gone ones, and `bench prune` forgets them and drops
+  them from the last save.
 - If a directory had more sessions than IntelliJ reopened tabs, open another
   terminal tab there (**+**) and the next session starts in it.
 
@@ -430,8 +437,7 @@ duplicated across Claude sessions.
 | Path | What |
 |---|---|
 | `bin/intellij` | IDE launcher and cleanup |
-| `bin/bench` | open, save, restore and prune benches |
-| `bin/intellij-sessions` | the old name for `bench`; runs it |
+| `bin/bench` | open, save, restore and forget benches |
 | `bin/sbt-bsp`, `bin/sbt-bsp-setup` | BSP launcher and per-checkout setup |
 | `bin/intellij-bsp` | switch closed IntelliJ projects from sbt import to BSP |
 | `sbt/global.sbt` | sbt global hook that keeps `.bsp/sbt.json` on `sbt-bsp` |
@@ -446,5 +452,5 @@ duplicated across Claude sessions.
 | `~/.claude/CLAUDE.md` | imports `claude/sbt-client.md`, so every session uses `sbt --client` |
 | `~/.cache/bench/pending/` | queued session commands, one file per directory |
 | `~/.cache/bench/state.json` | the last saved set of sessions |
-| `~/.cache/bench/projects/` | the last save of each bench saved on its own |
+| `~/.cache/bench/known.json` | every session `bench` has seen, the latest of each, for `bench open` |
 | `~/logs/idea.log`, `~/logs/idea_backup.log`, `~/logs/bench.log` | logs |

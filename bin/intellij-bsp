@@ -39,9 +39,7 @@ import glob, json, os, re, subprocess, sys
 from xml.etree import ElementTree as ET
 
 HOME = os.path.expanduser("~")
-# bench's last whole-IDE save; ~/.cache/intellij-sessions until bench next runs.
-STATE = next((f for f in (os.path.join(HOME, ".cache", d, "state.json") for d in ("bench", "intellij-sessions"))
-              if os.path.exists(f)), os.path.join(HOME, ".cache", "bench", "state.json"))
+STATE = os.path.join(HOME, ".cache", "bench", "state.json")  # bench's last whole-IDE save
 SETUP = os.path.join(os.path.dirname(os.path.realpath(__file__)), "sbt-bsp-setup")
 
 BSP_XML = """<?xml version="1.0" encoding="UTF-8"?>

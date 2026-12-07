@@ -5,36 +5,40 @@ A bench is a project's IntelliJ window together with the Claude sessions in its
 terminal tabs.
 
 Usage:
-  bench open [--dry-run] <project> [-- claude args]
-      Start a bench: open the project in IntelliJ and resume the sessions
-      saved for it. With nothing saved, start a new session there named
-      after the directory, with the claude args given, or else
-      $BENCH_CLAUDE_ARGS.
   bench save [--dry-run] [--force] [project]
       Save every bench: record every Claude session running in an IntelliJ
       terminal, stop them, and quit IntelliJ. Refuses while a session is busy, unless --force.
-      With a project: save just that bench, the project's window and the
-      sessions in it. Records only those sessions and closes only that
-      window (File > Close Project); IntelliJ and the other benches keep running.
-  bench restore [--dry-run] [project]
-      Restore every bench: start IntelliJ (through the intellij script beside
-      this one) with each recorded project and resume each session, with its
-      original flags, in a terminal there.
-      With a project: reopen that bench and resume its sessions, from its own
-      save or from the whole-IDE save, whichever is newer.
+      With a project: close just that bench, the project's window and the
+      sessions in it (File > Close Project); IntelliJ and the other benches
+      keep running.
+  bench restore [--dry-run]
+      Restore every bench open at the last whole save: start IntelliJ
+      (through the intellij script beside this one) with each project and
+      resume each session, with its original flags, in a terminal there.
+  bench open [--dry-run] <project> [-- claude args]
+  bench restore [--dry-run] <project>
+      Start one bench: open the project and resume every session bench
+      remembers for it. With none remembered, start a new session there
+      named after the directory, with the claude args given, or else
+      $BENCH_CLAUDE_ARGS.
+  bench forget [--dry-run] <name or project>
+      Stop remembering a session, or every session in a project.
   bench prune [--dry-run]
-      Drop saved sessions whose directory no longer exists, and project saves
-      left with none.
+      Forget sessions whose directory no longer exists, and drop them from
+      the last whole save.
   bench show
-      List the sessions running now and the ones saved; "gone" marks a saved
-      session whose directory no longer exists.
+      List the sessions running now, the last whole save, and every session
+      remembered; "gone" marks one whose directory no longer exists.
 
-A project is a directory, or a name: a saved or running session's -n name, or
-the name of a saved session's directory.
+bench remembers every session it sees, running or saved, in
+~/.cache/bench/known.json: its directory, -n name, session ID and flags. A
+later sighting of the same name in the same directory replaces it, and a
+renamed session drops its old name; otherwise only forget and prune remove
+one. So a project opened once months ago reopens with its own flags and
+resumes its last conversation. All of bench's state lives in ~/.cache/bench.
 
-State lives in ~/.cache/bench. The first run moves the saves from
-~/.cache/intellij-sessions and the queue from ~/.cache/load-project/pending.
-intellij-sessions, beside this script, still runs bench.
+A project is a directory, or a name: a remembered session's -n name, or the
+name of a remembered session's directory.
 
 How restore and open work: each session's command is queued for its directory
 in ~/.cache/bench/pending. IntelliJ reopens its projects and their terminal
@@ -46,22 +50,18 @@ starts in it.
 save can run from inside an IntelliJ terminal, even from a Claude session: the
 part that stops sessions and quits IntelliJ detaches first, so it survives.
 
-Saving one bench is for changing its .idea/ while IntelliJ is closed on it,
+Closing one bench is for changing its .idea/ while IntelliJ is closed on it,
 such as switching it to BSP:
   bench save <dir> && intellij-bsp <dir> && bench restore <dir>
-A bench's save is kept apart from the whole-IDE one, so each restore brings
-back what its own save recorded.
 """
 import hashlib, json, os, shlex, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 STATE_DIR = os.path.join(HOME, ".cache", "bench")
-OLD_STATE_DIR = os.path.join(HOME, ".cache", "intellij-sessions")  # before the rename
 STATE = os.path.join(STATE_DIR, "state.json")
-PROJECT_STATES = os.path.join(STATE_DIR, "projects")
+KNOWN = os.path.join(STATE_DIR, "known.json")
 LOG = os.path.join(HOME, "logs", "bench.log")
 PENDING = os.path.join(STATE_DIR, "pending")
-OLD_PENDING = os.path.join(HOME, ".cache", "load-project", "pending")  # before load-project went
 SESSIONS = os.path.join(HOME, ".claude", "sessions")
 INTELLIJ = os.path.join(os.path.dirname(os.path.realpath(__file__)), "intellij")
 BUNDLE_ID = "com.jetbrains.intellij"
@@ -189,8 +189,66 @@ def table(sessions, saved=False):
         print(f"  {s['name'] or '(unnamed)':24} {status:6} {tilde(s['cwd'])}")
 
 
-def project_state(project):
-    return os.path.join(PROJECT_STATES, queue_key(project) + ".json")
+def now():
+    return time.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def key(s):
+    return (os.path.realpath(s["cwd"]), s.get("name") or s.get("sessionId"))
+
+
+def load_known():
+    if not os.path.exists(KNOWN):
+        return []
+    return load(KNOWN)["sessions"]
+
+
+def write_known(sessions):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tmp = KNOWN + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"sessions": sorted(sessions, key=lambda s: (s["cwd"], s.get("name") or ""))}, f, indent=2)
+    os.replace(tmp, KNOWN)
+
+
+def remember(sessions, seen=None):
+    """Record sessions in known.json, each replacing the one with its name in
+    its directory unless that one was seen later. A session ID is kept once
+    per directory, under its latest sighting, so a renamed session drops its
+    old name."""
+    if not sessions:
+        return
+    known = {key(s): s for s in load_known()}
+    for s in sessions:
+        rec = {"name": s.get("name"), "sessionId": s.get("sessionId"), "cwd": s["cwd"],
+               "command": s["command"], "seenAt": seen or s.get("seenAt") or now()}
+        old = known.get(key(rec))
+        if old is None or old["seenAt"] <= rec["seenAt"]:
+            known[key(rec)] = rec
+    latest = {}
+    for k, r in known.items():
+        sid = (k[0], r.get("sessionId"))
+        if sid[1] and (sid not in latest or known[latest[sid]]["seenAt"] < r["seenAt"]):
+            latest[sid] = k
+    write_known([r for k, r in known.items()
+                 if not r.get("sessionId") or latest[(k[0], r["sessionId"])] == k])
+
+
+def sessions_now():
+    """The sessions running in IntelliJ terminals, remembered as they're seen."""
+    found = running_sessions()
+    remember(found)
+    return found
+
+
+def known_in(project):
+    return [s for s in load_known() if in_project(s["cwd"], project)]
+
+
+def remembered_table(sessions):
+    for s in sessions:
+        status = "gone" if not os.path.isdir(s["cwd"]) else ""
+        print(f"  {s['name'] or '(unnamed)':24} {status:6} {s['seenAt'][:10]}  {tilde(s['cwd'])}")
 
 
 def in_project(cwd, project):
@@ -272,7 +330,7 @@ def save(dry, force, project=None):
         return 1
     if project:
         return save_project(dry, force, project)
-    sessions = running_sessions()
+    sessions = sessions_now()
     mine = set(ancestors(os.getpid()))
     busy = [s for s in sessions if s["status"] == "busy" and s["pid"] not in mine]
     say(f"{len(sessions)} Claude session(s) in IntelliJ terminals:")
@@ -291,7 +349,7 @@ def save(dry, force, project=None):
     if os.path.exists(STATE):
         os.replace(STATE, STATE + ".prev")
     with open(STATE, "w") as f:
-        json.dump({"savedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "sessions": sessions}, f, indent=2)
+        json.dump({"savedAt": now(), "sessions": sessions}, f, indent=2)
     say(f"saved to {tilde(STATE)}")
     log(f"saved {len(sessions)} session(s)")
 
@@ -313,7 +371,7 @@ def save_project(dry, force, project):
             f"more than one IntelliJ window is named {project_name(project)}; close {tilde(project)} "
             "yourself (File > Close Project)")
         return 1
-    sessions = [s for s in running_sessions() if in_project(s["cwd"], project)]
+    sessions = [s for s in sessions_now() if in_project(s["cwd"], project)]
     mine = set(ancestors(os.getpid()))
     busy = [s for s in sessions if s["status"] == "busy" and s["pid"] not in mine]
     say(f"{len(sessions)} Claude session(s) in {tilde(project)}:")
@@ -323,18 +381,14 @@ def save_project(dry, force, project):
             + ", ".join(s["name"] or str(s["pid"]) for s in busy))
         return 1
     if dry:
-        say(f"dry run: would close the {project_name(project)} window; restore would queue these commands")
+        say(f"dry run: would close the {project_name(project)} window; bench restore {tilde(project)} "
+            "would queue these commands, and any other session remembered there")
         for s in sessions:
             print(f"  [{tilde(s['cwd'])}] {s['command']}")
         return 0
 
-    path = project_state(project)
-    os.makedirs(PROJECT_STATES, exist_ok=True)
-    with open(path, "w") as f:
-        json.dump({"savedAt": time.strftime("%Y-%m-%dT%H:%M:%S"), "project": project,
-                   "sessions": sessions}, f, indent=2)
-    say(f"saved to {tilde(path)}")
-    log(f"saved {len(sessions)} session(s) for {tilde(project)}")
+    say(f"remembered in {tilde(KNOWN)}")
+    log(f"closing {tilde(project)} with {len(sessions)} session(s)")
 
     if any(s["pid"] in mine for s in sessions) or in_project(os.getcwd(), project):
         # This terminal may be in the window being closed; finish detached.
@@ -430,22 +484,6 @@ def queued(path):
         return 0
 
 
-def saved_for(project):
-    """The newer of the project's own save and its part of the whole-IDE save,
-    as (savedAt, sessions); None when neither has it."""
-    found = []
-    path = project_state(project)
-    if os.path.exists(path):
-        st = load(path)
-        found.append((st["savedAt"], st["sessions"]))
-    if os.path.exists(STATE):
-        st = load(STATE)
-        mine = [s for s in st["sessions"] if in_project(s["cwd"], project)]
-        if mine:
-            found.append((st["savedAt"], mine))
-    return max(found, key=lambda f: f[0]) if found else None
-
-
 def new_session(project, args):
     """A command that starts a new session named after the project. Without
     args, BENCH_CLAUDE_ARGS supplies the flags."""
@@ -471,23 +509,18 @@ def direnv_blocked(path):
     return bool(rc) and rc.get("allowed") != 0
 
 
-def restore(dry, project=None, start_new=False, args=()):
-    """Restore every bench, or one project's. With start_new (bench open), a
-    project with nothing saved gets a new session instead."""
+def restore(dry, project=None, args=()):
+    """Restore every bench in the last whole save, or open one project with
+    every session remembered for it (a new one when there are none)."""
     if project:
-        saved = saved_for(project)
-        if saved is None and not start_new:
-            say(f"nothing saved for {tilde(project)}; to start a new session there, run: "
-                f"bench open {tilde(project)}")
-            return 1
-        saved_at, sessions = saved or (None, [])
+        sessions = known_in(project)
     else:
         if not os.path.exists(STATE):
             say(f"nothing saved yet ({tilde(STATE)})")
             return 1
         st = load(STATE)
         saved_at, sessions = st["savedAt"], st["sessions"]
-    live = {s["sessionId"] for s in running_sessions()}
+    live = {s["sessionId"] for s in sessions_now()}
     by_dir, skipped = {}, []
     for s in sessions:
         if s["sessionId"] in live:
@@ -497,13 +530,19 @@ def restore(dry, project=None, start_new=False, args=()):
                            "bench prune drops it)")
         else:
             by_dir.setdefault(s["cwd"], []).append(s)
-    if project and start_new and not sessions:
-        s = new_session(project, args)
-        by_dir[project] = [s]
-        say(f"nothing saved for {tilde(project)}; starting a new session:")
+    if project and not sessions:
+        by_dir[project] = [new_session(project, args)]
+        say(f"no session remembered for {tilde(project)}; starting a new one:")
+        table(by_dir[project])
+    elif project:
+        if args:
+            say("sessions are remembered there, so the claude args are ignored")
+        say(f"resuming {sum(map(len, by_dir.values()))} session(s) remembered for {tilde(project)}"
+            + (":" if by_dir else "; reopening its window"))
+        remembered_table([s for ss in by_dir.values() for s in ss])
     else:
         say(f"restoring {sum(map(len, by_dir.values()))} session(s) saved {saved_at}:")
-    table([s for ss in by_dir.values() for s in ss])
+        table([s for ss in by_dir.values() for s in ss])
     for k in skipped:
         say(f"skipping {k}")
     for d in by_dir:
@@ -567,78 +606,81 @@ def restore(dry, project=None, start_new=False, args=()):
 # ---------------------------------------------------------------- show
 
 def show():
-    now = running_sessions()
-    say(f"running now in IntelliJ terminals ({len(now)}):")
-    table(now)
+    running = sessions_now()
+    say(f"running now in IntelliJ terminals ({len(running)}):")
+    table(running)
     if os.path.exists(STATE):
         st = load(STATE)
-        say(f"last saved {st['savedAt']} ({len(st['sessions'])}):")
+        say(f"last saved {st['savedAt']} ({len(st['sessions'])}), what bench restore brings back:")
         table(st["sessions"], saved=True)
     else:
         say("nothing saved yet")
-    if os.path.isdir(PROJECT_STATES):
-        for name in sorted(os.listdir(PROJECT_STATES)):
-            st = load(os.path.join(PROJECT_STATES, name))
-            say(f"saved {st['savedAt']} for {tilde(st['project'])} ({len(st['sessions'])}):")
-            table(st["sessions"], saved=True)
+    known = load_known()
+    say(f"remembered ({len(known)}), what bench open <project> resumes; last seen:")
+    remembered_table(known)
     return 0
 
 
 # ---------------------------------------------------------------- prune
 
 def prune(dry):
-    """Drop saved sessions whose directory is gone, and project saves left
-    with none or whose project is gone."""
+    """Forget sessions whose directory is gone, and drop them from the last
+    whole save."""
     drops = 0
+    known = load_known()
+    gone = [s for s in known if not os.path.isdir(s["cwd"])]
+    if gone:
+        say(f"{'would forget' if dry else 'forgetting'}:")
+        remembered_table(gone)
+        drops += len(gone)
+        if not dry:
+            write_known([s for s in known if s not in gone])
     if os.path.exists(STATE):
         st = load(STATE)
         gone = [s for s in st["sessions"] if not os.path.isdir(s["cwd"])]
         if gone:
-            say(f"{'would drop' if dry else 'dropping'} from the whole-IDE save:")
-            table(gone)
+            say(f"{'would drop' if dry else 'dropping'} from the last whole save:")
+            table(gone, saved=True)
             drops += len(gone)
             if not dry:
                 st["sessions"] = [s for s in st["sessions"] if s not in gone]
                 with open(STATE, "w") as f:
                     json.dump(st, f, indent=2)
-    if os.path.isdir(PROJECT_STATES):
-        for name in sorted(os.listdir(PROJECT_STATES)):
-            path = os.path.join(PROJECT_STATES, name)
-            st = load(path)
-            gone = [s for s in st["sessions"] if not os.path.isdir(s["cwd"])]
-            if not os.path.isdir(st["project"]) or (gone and len(gone) == len(st["sessions"])):
-                say(f"{'would delete' if dry else 'deleting'} the save for {tilde(st['project'])}:")
-                table(st["sessions"])
-                drops += len(st["sessions"]) or 1
-                if not dry:
-                    os.remove(path)
-            elif gone:
-                say(f"{'would drop' if dry else 'dropping'} from the save for {tilde(st['project'])}:")
-                table(gone)
-                drops += len(gone)
-                if not dry:
-                    st["sessions"] = [s for s in st["sessions"] if s not in gone]
-                    with open(path, "w") as f:
-                        json.dump(st, f, indent=2)
     if not drops:
-        say("every saved directory still exists; nothing to prune")
+        say("every remembered directory still exists; nothing to prune")
     elif not dry:
         log(f"pruned {drops}")
+    return 0
+
+
+def forget(dry, arg):
+    """Forget the sessions with this name, or else every session in this project."""
+    known = load_known()
+    drop = [s for s in known if s.get("name") == arg]
+    if not drop:
+        project, err = resolve(arg)
+        if err:
+            say(err)
+            return 1
+        drop = [s for s in known if in_project(s["cwd"], project)]
+    if not drop:
+        say(f"nothing remembered for {arg}")
+        return 1
+    say(f"{'would forget' if dry else 'forgetting'}:")
+    remembered_table(drop)
+    if not dry:
+        # Reread: resolve() may have just remembered the running sessions.
+        keys = {key(s) for s in drop}
+        write_known([s for s in load_known() if key(s) not in keys])
+        log(f"forgot {len(drop)} for {arg}")
     return 0
 
 
 # ---------------------------------------------------------------- names
 
 def saved_sessions():
-    """Every saved and running session, as (session, project dir)."""
-    out = [(s, s["cwd"]) for s in running_sessions()]
-    if os.path.exists(STATE):
-        out += [(s, s["cwd"]) for s in load(STATE)["sessions"]]
-    if os.path.isdir(PROJECT_STATES):
-        for name in os.listdir(PROJECT_STATES):
-            st = load(os.path.join(PROJECT_STATES, name))
-            out += [(s, st["project"]) for s in st["sessions"]]
-    return out
+    """Every running and remembered session, as (session, directory)."""
+    return [(s, s["cwd"]) for s in sessions_now() + load_known()]
 
 
 def resolve(arg):
@@ -657,42 +699,23 @@ def resolve(arg):
                 return None, f"{arg} names more than one directory; give one of: " + \
                     ", ".join(map(tilde, dirs))
     names = sorted({s.get("name") for s, d in known if s.get("name")}, key=str.lower)
-    return None, f"{arg}: not a directory or a saved session's name. Known: {' '.join(names)}"
-
-
-def move_old_state():
-    """Carry state made under old names across once: saves from
-    intellij-sessions, and the queue load-project kept."""
-    if os.path.isdir(OLD_STATE_DIR) and not os.path.exists(STATE_DIR):
-        os.rename(OLD_STATE_DIR, STATE_DIR)
-    if os.path.isdir(OLD_PENDING):
-        os.makedirs(PENDING, exist_ok=True)
-        for name in os.listdir(OLD_PENDING):
-            if name.endswith(".lock"):
-                continue
-            src, dst = os.path.join(OLD_PENDING, name), os.path.join(PENDING, name)
-            with open(src) as f, open(dst, "a") as g:
-                g.write(f.read())
-            os.remove(src)
-        try:
-            os.rmdir(OLD_PENDING)
-            os.rmdir(os.path.dirname(OLD_PENDING))
-        except OSError:
-            pass
+    return None, f"{arg}: not a directory or a remembered session's name. Known: {' '.join(names)}"
 
 
 def main(argv):
-    move_old_state()
     cmd = argv[0] if argv else "show"
     rest, claude_args = argv[1:], []
     if "--" in rest:
         rest, claude_args = rest[:rest.index("--")], rest[rest.index("--") + 1:]
     flags = {a for a in rest if a.startswith("-")}
     paths = [a for a in rest if not a.startswith("-")]
-    if (len(paths) > 1 or (paths and cmd not in ("save", "restore", "open", "_close"))
-            or (cmd == "open" and not paths) or (claude_args and cmd != "open")):
+    if (len(paths) > 1 or (paths and cmd not in ("save", "restore", "open", "forget", "_close"))
+            or (cmd in ("open", "forget") and not paths) or (claude_args and cmd != "open")):
         print(__doc__.strip(), file=sys.stderr)
         return 2
+    dry = "--dry-run" in flags or "-n" in flags
+    if cmd == "forget":
+        return forget(dry, paths[0])
     project = None
     if paths:
         project, err = resolve(paths[0])
@@ -703,13 +726,11 @@ def main(argv):
         print(__doc__.strip())
         return 0
     if cmd == "save":
-        return save("--dry-run" in flags or "-n" in flags, "--force" in flags, project)
-    if cmd == "restore":
-        return restore("--dry-run" in flags or "-n" in flags, project)
-    if cmd == "open":
-        return restore("--dry-run" in flags or "-n" in flags, project, True, claude_args)
+        return save(dry, "--force" in flags, project)
+    if cmd in ("restore", "open"):
+        return restore(dry, project, claude_args)
     if cmd == "prune":
-        return prune("--dry-run" in flags or "-n" in flags)
+        return prune(dry)
     if cmd == "show":
         return show()
     if cmd == "_quit":
