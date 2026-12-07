@@ -1,3 +1,0 @@
-#!/bin/bash
-# The old name for bench, kept so existing habits and notes keep working.
-exec "$(dirname "$(realpath "$0")")/bench" "$@"

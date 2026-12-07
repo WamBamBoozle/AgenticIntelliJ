@@ -71,7 +71,7 @@ pids_matching() {
 
 # Matched by awk, not pgrep: macOS pgrep's regex dialect rejects the group.
 ide_running() {
-    [[ -n $(pids_matching '/IntelliJ IDEA[^/]*\.app/Contents/MacOS/idea( |$)') ]]
+    [[ -n $(pids_matching '/IntelliJ IDEA[^/]*\\.app/Contents/MacOS/idea( |$)') ]]
 }
 
 # SIGTERM, wait up to 5s, then SIGKILL whatever is still alive.
@@ -117,7 +117,7 @@ cleanup() {
     #    They run from the app bundle or from IntelliJ's own config/cache dirs.
     #    The shared JetBrains daemon and Toolbox are left alone.
     stop_pids "leftover IntelliJ helpers" $(pids_matching \
-        '(/IntelliJ IDEA[^/]*\.app/Contents/|/Library/Caches/JetBrains/IntelliJIdea|/Library/Application Support/JetBrains/IntelliJIdea)' \
+        '(/IntelliJ IDEA[^/]*\\.app/Contents/|/Library/Caches/JetBrains/IntelliJIdea|/Library/Application Support/JetBrains/IntelliJIdea)' \
         '(JetBrains Toolbox|/JetBrains/Daemon/)')
 
     # 2. The Kotlin compile daemon, then its client marker files. Each IDE
