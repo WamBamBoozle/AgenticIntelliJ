@@ -387,7 +387,12 @@ java unchanged.
   `disabled_plugins.txt` in the IDE's config folder, with Junie's RPC and MCP
   exposure also turned off in `idea.vmoptions`.
 - **Embedded browser in-process:** `-Djcef.remote.enabled=false` in
-  `idea.vmoptions`, after crashes in the out-of-process browser helper.
+  `idea.vmoptions` runs IntelliJ's embedded browser (JCEF) inside the IDE
+  process instead of in a separate `cef_server`, which saves that process's
+  memory, about 100 MB. The GPU and page helpers run in either mode. If
+  IntelliJ reports "JCEF GPU process failed many times. Embedded Browser is
+  suspended", set `ide.browser.jcef.gpu.disable` to true in Help → Find Action
+  → Registry and restart: embedded pages are then drawn by the CPU.
 - **MCP servers without local processes:** each Claude session starts its own
   copy of every local MCP server. context7 now uses its hosted HTTP endpoint
   (`claude mcp add --transport http -s user context7 https://mcp.context7.com/mcp`),
