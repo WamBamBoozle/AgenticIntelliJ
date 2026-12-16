@@ -161,10 +161,12 @@ bench open ~/src/api -- --add-dir ../lib # claude --add-dir ../lib -n api
 save, it records the session's directory, `-n` name, ID and flags in
 `~/.cache/bench/known.json`. A later sighting of the same name in the same
 directory replaces it, and a renamed session drops its old name; otherwise
-only `bench forget <name or project>` and `bench prune` remove one. So a
-project you open twice a year comes back with its own `--add-dir` list and
-resumes its last conversation, whether or not it was open at the last
-`bench save`. `bench show` lists what it remembers.
+it stays until you run `bench forget <name or project>` or its directory is
+deleted. So a project you open twice a year comes back with its own
+`--add-dir` list and resumes its last conversation, whether or not it was open
+at the last `bench save`. `bench show` (or plain `bench`) lists what it
+remembers. A session whose directory was deleted is listed once more, marked
+`gone`, then forgotten, unless it is still running or its drive isn't mounted.
 
 It never types into a terminal. Instead it **queues** the command in
 `~/.cache/bench/pending/<sha1 of the directory's real path>`, and the hook
@@ -217,7 +219,7 @@ The cleanup removes what earlier runs leave behind:
 bench save       # before a reboot or IDE update
 bench restore    # after
 bench show       # what's running now, what was saved, what is remembered
-bench prune      # forget sessions whose directory is gone
+bench prune      # forget sessions whose directory is gone, as show also does
 ```
 
 `bench restore` brings back exactly what was open at the last `bench save`.
@@ -249,8 +251,7 @@ original flags. It then stops the sessions and quits IntelliJ.
 - For one bench, it resumes every session remembered there, including any
   ended since; `bench forget <name>` drops one you're done with.
 - Sessions already running, or whose directory is gone, are skipped.
-  `bench show` marks the gone ones, and `bench prune` forgets them and drops
-  them from the last save.
+  `bench show` and `bench prune` drop the gone ones from the last save too.
 - If a directory had more sessions than IntelliJ reopened tabs, open another
   terminal tab there (**+**) and the next session starts in it.
 

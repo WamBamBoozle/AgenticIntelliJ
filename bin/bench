@@ -25,16 +25,17 @@ Usage:
       Stop remembering a session, or every session in a project.
   bench prune [--dry-run]
       Forget sessions whose directory no longer exists, and drop them from
-      the last whole save.
-  bench show
+      the last whole save, without listing the rest. show does this too.
+  bench show [--dry-run]
       List the sessions running now, the last whole save, and every session
-      remembered; "gone" marks one whose directory no longer exists.
+      remembered. "gone" marks one whose directory no longer exists; show
+      lists it once, then forgets it as prune does.
 
 bench remembers every session it sees, running or saved, in
 ~/.cache/bench/known.json: its directory, -n name, session ID and flags. A
 later sighting of the same name in the same directory replaces it, and a
-renamed session drops its old name; otherwise only forget and prune remove
-one. So a project opened once months ago reopens with its own flags and
+renamed session drops its old name; otherwise only forget removes one,
+or show or prune once its directory is gone. So a project opened once months ago reopens with its own flags and
 resumes its last conversation. All of bench's state lives in ~/.cache/bench.
 
 A project is a directory, or a name: a remembered session's -n name, or the
@@ -181,10 +182,19 @@ def tilde(p):
     return "~" + p[len(HOME):] if p.startswith(HOME) else p
 
 
+def is_gone(path):
+    """True when the directory no longer exists. One on a drive that isn't
+    mounted now is only away."""
+    if os.path.isdir(path):
+        return False
+    parts = path.split("/")
+    return not (parts[1:2] == ["Volumes"] and len(parts) > 2 and not os.path.isdir("/".join(parts[:3])))
+
+
 def table(sessions, saved=False):
     for s in sessions:
         status = s.get("status") or ""
-        if saved and not os.path.isdir(s["cwd"]):
+        if saved and is_gone(s["cwd"]):
             status = "gone"
         print(f"  {s['name'] or '(unnamed)':24} {status:6} {tilde(s['cwd'])}")
 
@@ -247,7 +257,7 @@ def known_in(project):
 
 def remembered_table(sessions):
     for s in sessions:
-        status = "gone" if not os.path.isdir(s["cwd"]) else ""
+        status = "gone" if is_gone(s["cwd"]) else ""
         print(f"  {s['name'] or '(unnamed)':24} {status:6} {s['seenAt'][:10]}  {tilde(s['cwd'])}")
 
 
@@ -526,8 +536,7 @@ def restore(dry, project=None, args=()):
         if s["sessionId"] in live:
             skipped.append(f"{s['name'] or s['sessionId']} (already running)")
         elif not os.path.isdir(s["cwd"]):
-            skipped.append(f"{s['name'] or s['sessionId']} (directory gone: {tilde(s['cwd'])}; "
-                           "bench prune drops it)")
+            skipped.append(f"{s['name'] or s['sessionId']} (no such directory: {tilde(s['cwd'])})")
         else:
             by_dir.setdefault(s["cwd"], []).append(s)
     if project and not sessions:
@@ -605,7 +614,7 @@ def restore(dry, project=None, args=()):
 
 # ---------------------------------------------------------------- show
 
-def show():
+def show(dry):
     running = sessions_now()
     say(f"running now in IntelliJ terminals ({len(running)}):")
     table(running)
@@ -618,38 +627,51 @@ def show():
     known = load_known()
     say(f"remembered ({len(known)}), what bench open <project> resumes; last seen:")
     remembered_table(known)
+    forgotten, dropped = drop_gone(dry, running)
+    names = sorted({s["name"] or s["sessionId"] for s in forgotten + dropped})
+    if names:
+        say(f"{'would forget' if dry else 'forgot'} the gone: {', '.join(names)}")
     return 0
 
 
 # ---------------------------------------------------------------- prune
 
-def prune(dry):
+def drop_gone(dry, running):
     """Forget sessions whose directory is gone, and drop them from the last
-    whole save."""
-    drops = 0
-    known = load_known()
-    gone = [s for s in known if not os.path.isdir(s["cwd"])]
-    if gone:
-        say(f"{'would forget' if dry else 'forgetting'}:")
-        remembered_table(gone)
-        drops += len(gone)
-        if not dry:
-            write_known([s for s in known if s not in gone])
+    whole save. One still running there stays: it would only be remembered
+    again. Returns what was dropped from each."""
+    live = {s["sessionId"] for s in running}
+
+    def split(sessions):
+        gone = [s for s in sessions if is_gone(s["cwd"]) and s.get("sessionId") not in live]
+        return gone, [s for s in sessions if s not in gone]
+
+    forgotten, keep = split(load_known())
+    if forgotten and not dry:
+        write_known(keep)
+    dropped = []
     if os.path.exists(STATE):
         st = load(STATE)
-        gone = [s for s in st["sessions"] if not os.path.isdir(s["cwd"])]
-        if gone:
-            say(f"{'would drop' if dry else 'dropping'} from the last whole save:")
-            table(gone, saved=True)
-            drops += len(gone)
-            if not dry:
-                st["sessions"] = [s for s in st["sessions"] if s not in gone]
-                with open(STATE, "w") as f:
-                    json.dump(st, f, indent=2)
-    if not drops:
-        say("every remembered directory still exists; nothing to prune")
-    elif not dry:
-        log(f"pruned {drops}")
+        dropped, st["sessions"] = split(st["sessions"])
+        if dropped and not dry:
+            with open(STATE + ".tmp", "w") as f:
+                json.dump(st, f, indent=2)
+            os.replace(STATE + ".tmp", STATE)
+    if (forgotten or dropped) and not dry:
+        log(f"pruned {len(forgotten)} remembered, {len(dropped)} saved")
+    return forgotten, dropped
+
+
+def prune(dry):
+    forgotten, dropped = drop_gone(dry, sessions_now())
+    if forgotten:
+        say(f"{'would forget' if dry else 'forgot'}:")
+        remembered_table(forgotten)
+    if dropped:
+        say(f"{'would drop' if dry else 'dropped'} from the last whole save:")
+        table(dropped, saved=True)
+    if not forgotten and not dropped:
+        say("nothing to prune")
     return 0
 
 
@@ -732,7 +754,7 @@ def main(argv):
     if cmd == "prune":
         return prune(dry)
     if cmd == "show":
-        return show()
+        return show(dry)
     if cmd == "_quit":
         return quit_all()
     if cmd == "_close" and project:

@@ -45,10 +45,9 @@ python3 -m py_compile bin/intellij-bsp bin/bench \
 claude plugin validate . && claude plugin validate plugins/intellij-health
 ```
 
-Safe to run: `bench show`, `bench open|save|restore|prune|forget
---dry-run`, `--help` on any command, and both skill scripts. The `bench` ones
-change nothing but `~/.cache/bench/known.json`, where they record the
-sessions they see.
+Safe to run: `bench show|open|save|restore|prune|forget --dry-run`, `--help`
+on any command, and both skill scripts. The `bench` ones change nothing but
+`~/.cache/bench/known.json`, where they record the sessions they see.
 
 ## Ask before running
 
@@ -58,7 +57,8 @@ These change the machine or other sessions; run them only when the user asks:
   `bench save|restore` (shuts the IDE, or one bench, down and
   restarts its sessions),
   `bench open <project>` (starts a bench: opens a window, starts sessions),
-  `bench prune`, `forget` (change what bench remembers).
+  `bench prune`, `forget`, and `show` without `--dry-run` (change what bench
+  remembers; `show` forgets only sessions whose directory is gone).
   README's "Terms" section defines checkout, project, Claude session and bench.
 - `sbt-bsp-setup`, `intellij-bsp` (rewrite a checkout's `.bsp/` and `.idea/` files).
 - Killing processes or changing settings that the health check recommends.
